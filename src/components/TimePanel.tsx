@@ -22,6 +22,7 @@ export interface TimePanelProps {
   onReadDialInfo: () => void;
   onProbeTimeFormatKey: (key: number, value: 0 | 1) => void;
   onConfirmTimeFormatKey: (key: number) => void;
+  onSetTimeFormatFaceChanged: (key: number, changed: boolean) => void;
   onMapCapturedHex: (mode: '12h' | '24h', hex: string) => boolean;
 }
 
@@ -40,6 +41,7 @@ export function TimePanel({
   onReadDialInfo,
   onProbeTimeFormatKey,
   onConfirmTimeFormatKey,
+  onSetTimeFormatFaceChanged,
   onMapCapturedHex,
 }: TimePanelProps) {
   const [capturedHex, setCapturedHex] = useState('');
@@ -194,6 +196,16 @@ export function TimePanel({
                         RX: {probe.rxAck} {probe.hasValidAck ? '(ACK OK)' : ''}
                       </span>
                     )}
+                    {probe?.hasValidAck && (
+                      <label style={{ fontSize: 12, display: 'inline-flex', gap: 4, alignItems: 'center', marginTop: 2 }}>
+                        <input
+                          type="checkbox"
+                          checked={probe.faceChanged}
+                          onChange={(e) => onSetTimeFormatFaceChanged(key, e.target.checked)}
+                        />
+                        The watch face actually changed to 03
+                      </label>
+                    )}
                   </div>
                   <div className="char-actions">
                     <button
@@ -215,9 +227,15 @@ export function TimePanel({
                     <button
                       type="button"
                       className="btn btn-sm btn-primary"
-                      disabled={!probe?.hasValidAck}
+                      disabled={!probe?.hasValidAck || !probe?.faceChanged}
                       onClick={() => onConfirmTimeFormatKey(key)}
-                      title="Enabled only after receiving RX ACK DC 00 05 12 <KEY>"
+                      title={
+                        !probe?.hasValidAck
+                          ? 'Waiting for RX ACK DC 00 05 12 <KEY>'
+                          : !probe?.faceChanged
+                            ? 'Check "The watch face actually changed to 03" first'
+                            : 'Confirm and save mapping'
+                      }
                     >
                       <CheckCircle2 size={12} />
                       Confirm

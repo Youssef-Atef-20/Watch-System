@@ -46,7 +46,8 @@ export function App() {
               timeFormat24hCommand={w.protocolMap.commands.timeFormat24h} dialInfoResponse={w.dialInfoResponse}
               timeFormatProbes={w.timeFormatProbes} onSyncTime={w.syncTime} onSetTimeFormat={w.setTimeFormat}
               onTestSyncFormat={w.testSyncTimeFormat} onReadDialInfo={w.readDialInfo} onProbeTimeFormatKey={w.probeTimeFormatKey}
-              onConfirmTimeFormatKey={w.confirmTimeFormatKey} onMapCapturedHex={w.mapCapturedTimeFormatHex}
+              onConfirmTimeFormatKey={w.confirmTimeFormatKey} onSetTimeFormatFaceChanged={w.setTimeFormatFaceChanged}
+              onMapCapturedHex={w.mapCapturedTimeFormatHex}
             />
             <WatchControlsPanel
               isConnected={isConnected} hasNordicUart={w.hasNordicUart} commands={w.protocolMap.commands}

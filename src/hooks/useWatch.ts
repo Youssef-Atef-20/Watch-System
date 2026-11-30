@@ -69,6 +69,7 @@ export interface TimeFormatProbeResult {
   sentHex?: string;
   rxAck?: string;
   hasValidAck: boolean;
+  faceChanged: boolean;
   testedAt?: string;
 }
 
@@ -352,6 +353,7 @@ export function useWatch() {
                   key: ackKey,
                   keyHex: `0x${ackKey.toString(16).padStart(2, '0').toUpperCase()}`,
                   hasValidAck: false,
+                  faceChanged: false,
                 };
                 return {
                   ...prev,
@@ -733,6 +735,7 @@ export function useWatch() {
           sentHex,
           rxAck: prev[key]?.rxAck,
           hasValidAck: prev[key]?.hasValidAck ?? false,
+          faceChanged: false,
           testedAt,
         },
       }));
@@ -755,6 +758,13 @@ export function useWatch() {
         );
         return false;
       }
+      if (!probe.faceChanged) {
+        addLog(
+          'ERROR',
+          `Cannot confirm key 0x${key.toString(16).toUpperCase()} — check "The watch face actually changed to 03" first.`,
+        );
+        return false;
+      }
       mapCommand('timeFormat12h', {
         serviceUuid: NORDIC_UART_UUIDS.SERVICE,
         characteristicUuid: NORDIC_UART_UUIDS.TX_WRITE,
@@ -773,6 +783,14 @@ export function useWatch() {
     },
     [addLog, mapCommand, timeFormatProbes],
   );
+
+  const setTimeFormatFaceChanged = useCallback((key: number, changed: boolean) => {
+    setTimeFormatProbes((prev) => {
+      const existing = prev[key];
+      if (!existing) return prev;
+      return { ...prev, [key]: { ...existing, faceChanged: changed } };
+    });
+  }, []);
 
   const mapCapturedTimeFormatHex = useCallback(
     (mode: '12h' | '24h', rawHex: string): boolean => {
@@ -952,6 +970,7 @@ export function useWatch() {
     readDialInfo,
     probeTimeFormatKey,
     confirmTimeFormatKey,
+    setTimeFormatFaceChanged,
     mapCapturedTimeFormatHex,
     runMappedCommand,
     sendPairHandshake,

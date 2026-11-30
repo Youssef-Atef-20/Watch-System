@@ -361,6 +361,15 @@ export function normalizeProtocolMap(map: ProtocolMap): ProtocolMap {
     delete commands.watchFace;
   }
 
+  // Guard: key 0x03 was tested at 15:36 on real hardware and did NOT change the face from 15 to 03
+  const normHex = (hex?: string) => (hex ?? '').replace(/\s+/g, '').toUpperCase();
+  if (normHex(commands.timeFormat12h?.commandHex) === 'CD0006120103000100') {
+    delete commands.timeFormat12h;
+  }
+  if (normHex(commands.timeFormat24h?.commandHex) === 'CD0006120103000101') {
+    delete commands.timeFormat24h;
+  }
+
   return { ...map, commands };
 }
 
