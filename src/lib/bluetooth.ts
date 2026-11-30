@@ -65,7 +65,7 @@ export async function connectAndDiscover(): Promise<BleConnectionResult> {
 
   const services: DiscoveredService[] = [];
   for (const service of primaryServices) {
-    let chars: BluetoothRemoteGATTCharacteristic[] = [];
+    let chars: BluetoothRemoteGATTCharacteristic[];
     try {
       chars = await service.getCharacteristics();
     } catch {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useRef, useState, type ChangeEvent } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -91,23 +91,13 @@ export function App() {
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Keep Protocol Lab selectors synced with discovered services
-  useEffect(() => {
-    if (services.length === 0) {
-      setLabServiceUuid('');
-      setLabCharUuid('');
-      return;
-    }
-    const currentSvc = services.find((s) => s.uuid === labServiceUuid) ?? services[0];
-    setLabServiceUuid(currentSvc.uuid);
-    const currentChar =
-      currentSvc.characteristics.find((c) => c.uuid === labCharUuid) ??
-      currentSvc.characteristics[0];
-    setLabCharUuid(currentChar?.uuid ?? '');
-  }, [services, labServiceUuid, labCharUuid]);
-
-  const selectedLabService = services.find((s) => s.uuid === labServiceUuid);
+  // Derive effective Protocol Lab selections from discovered services
+  const selectedLabService =
+    services.find((s) => s.uuid === labServiceUuid) ?? services[0];
+  const effectiveLabServiceUuid = selectedLabService?.uuid ?? '';
   const selectedLabChars = selectedLabService?.characteristics ?? [];
+  const effectiveLabCharUuid =
+    (selectedLabChars.find((c) => c.uuid === labCharUuid) ?? selectedLabChars[0])?.uuid ?? '';
 
   const handleUseInLab = (serviceUuid: string, charUuid: string) => {
     setLabServiceUuid(serviceUuid);
@@ -115,15 +105,15 @@ export function App() {
   };
 
   const handleLabWrite = async () => {
-    if (!labServiceUuid || !labCharUuid) return;
-    await writeHex(labServiceUuid, labCharUuid, labHex, labWithoutResponse);
+    if (!effectiveLabServiceUuid || !effectiveLabCharUuid) return;
+    await writeHex(effectiveLabServiceUuid, effectiveLabCharUuid, labHex, labWithoutResponse);
   };
 
   const handleSaveMapping = () => {
-    if (!labServiceUuid || !labCharUuid) return;
+    if (!effectiveLabServiceUuid || !effectiveLabCharUuid) return;
     mapCommand(mapSlot, {
-      serviceUuid: labServiceUuid,
-      characteristicUuid: labCharUuid,
+      serviceUuid: effectiveLabServiceUuid,
+      characteristicUuid: effectiveLabCharUuid,
       commandHex: labHex.trim(),
       writeWithoutResponse: labWithoutResponse,
     });
@@ -730,7 +720,7 @@ export function App() {
                 <label className="field-label">Service</label>
                 <select
                   className="select mono"
-                  value={labServiceUuid}
+                  value={effectiveLabServiceUuid}
                   onChange={(e) => setLabServiceUuid(e.target.value)}
                   disabled={!isConnected || services.length === 0}
                 >
@@ -747,7 +737,7 @@ export function App() {
                 <label className="field-label">Characteristic</label>
                 <select
                   className="select mono"
-                  value={labCharUuid}
+                  value={effectiveLabCharUuid}
                   onChange={(e) => setLabCharUuid(e.target.value)}
                   disabled={!isConnected || selectedLabChars.length === 0}
                 >
@@ -772,7 +762,7 @@ export function App() {
                   />
                   <button
                     className="btn btn-primary"
-                    disabled={!isConnected || !labServiceUuid || !labCharUuid}
+                    disabled={!isConnected || !effectiveLabServiceUuid || !effectiveLabCharUuid}
                     onClick={handleLabWrite}
                   >
                     Write
@@ -805,7 +795,7 @@ export function App() {
                   </select>
                   <button
                     className="btn btn-sm"
-                    disabled={!labServiceUuid || !labCharUuid}
+                    disabled={!effectiveLabServiceUuid || !effectiveLabCharUuid}
                     onClick={handleSaveMapping}
                   >
                     Save Mapping
