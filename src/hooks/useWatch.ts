@@ -1,0 +1,669 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  connectAndDiscover,
+  formatBleError,
+  isWebBluetoothSupported,
+  readCharacteristic,
+  setCharacteristicNotifications,
+  snapshotServices,
+  writeCharacteristic,
+  type DiscoveredCharacteristic,
+  type DiscoveredService,
+} from '../lib/bluetooth';
+import {
+  decodeBatteryLevel,
+  decodeHeartRate,
+  decodeUtf8,
+  encodeCurrentTime,
+  formatBytes,
+  loadProtocolMap,
+  parseHexInput,
+  parseProtocolMapJson,
+  saveProtocolMap,
+  SIG_UUIDS,
+  type CommandSlotKey,
+  type MappedCommand,
+  type ProtocolMap,
+} from '../lib/protocol';
+
+export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected';
+
+export type LogDirection = 'READ' | 'WRITE' | 'NOTIFY' | 'INFO' | 'ERROR';
+
+export interface LogEntry {
+  id: number;
+  timestamp: string;
+  direction: LogDirection;
+  serviceUuid?: string;
+  characteristicUuid?: string;
+  hex?: string;
+  ascii?: string;
+  decimal?: string;
+  message: string;
+}
+
+export interface StandardWatchData {
+  batteryLevel: number | null;
+  deviceName: string | null;
+  modelNumber: string | null;
+  firmwareRevision: string | null;
+  manufacturerName: string | null;
+  heartRate: number | null;
+  steps: number | null;
+  spo2: number | null;
+  hasStandardTimeService: boolean;
+}
+
+const INITIAL_STANDARD_DATA: StandardWatchData = {
+  batteryLevel: null,
+  deviceName: null,
+  modelNumber: null,
+  firmwareRevision: null,
+  manufacturerName: null,
+  heartRate: null,
+  steps: null,
+  spo2: null,
+  hasStandardTimeService: false,
+};
+
+function nowTimestamp(): string {
+  const d = new Date();
+  return d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+}
+
+export function useWatch() {
+  const [supported] = useState<boolean>(() => isWebBluetoothSupported());
+  const [status, setStatus] = useState<ConnectionStatus>('disconnected');
+  const [error, setError] = useState<string | null>(null);
+  const [deviceInfo, setDeviceInfo] = useState<{ name: string; id: string } | null>(null);
+  const [services, setServices] = useState<DiscoveredService[]>([]);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [activeNotifyUuids, setActiveNotifyUuids] = useState<Record<string, boolean>>({});
+  const [standardData, setStandardData] = useState<StandardWatchData>(INITIAL_STANDARD_DATA);
+  const [protocolMap, setProtocolMap] = useState<ProtocolMap>(() => loadProtocolMap());
+  const [uploadProgress, setUploadProgress] = useState<{ sent: number; total: number } | null>(
+    null,
+  );
+
+  const deviceRef = useRef<BluetoothDevice | null>(null);
+  const logIdRef = useRef(1);
+  const notifyListenersRef = useRef<
+    Map<string, { char: BluetoothRemoteGATTCharacteristic; handler: (e: Event) => void }>
+  >(new Map());
+
+  const addLog = useCallback(
+    (
+      direction: LogDirection,
+      message: string,
+      extra?: {
+        serviceUuid?: string;
+        characteristicUuid?: string;
+        data?: DataView | Uint8Array;
+      },
+    ) => {
+      const formatted = extra?.data ? formatBytes(extra.data) : null;
+      const entry: LogEntry = {
+        id: logIdRef.current++,
+        timestamp: nowTimestamp(),
+        direction,
+        serviceUuid: extra?.serviceUuid,
+        characteristicUuid: extra?.characteristicUuid,
+        hex: formatted?.hex,
+        ascii: formatted?.ascii,
+        decimal: formatted?.decimal,
+        message,
+      };
+      setLogs((prev) => [entry, ...prev].slice(0, 400));
+    },
+    [],
+  );
+
+  const clearLogs = useCallback(() => setLogs([]), []);
+
+  const findCharacteristic = useCallback(
+    (serviceUuid: string, characteristicUuid: string): DiscoveredCharacteristic | null => {
+      const svc = services.find((s) => s.uuid.toLowerCase() === serviceUuid.toLowerCase());
+      if (!svc) return null;
+      return (
+        svc.characteristics.find(
+          (c) => c.uuid.toLowerCase() === characteristicUuid.toLowerCase(),
+        ) ?? null
+      );
+    },
+    [services],
+  );
+
+  const cleanupListeners = useCallback(() => {
+    for (const { char, handler } of notifyListenersRef.current.values()) {
+      try {
+        char.removeEventListener('characteristicvaluechanged', handler);
+      } catch {
+        // Ignore cleanup errors on disconnected device
+      }
+    }
+    notifyListenersRef.current.clear();
+    setActiveNotifyUuids({});
+  }, []);
+
+  const handleDisconnectEvent = useCallback(() => {
+    cleanupListeners();
+    setStatus('disconnected');
+    setServices([]);
+    setStandardData(INITIAL_STANDARD_DATA);
+    setUploadProgress(null);
+    addLog(
+      'INFO',
+      'Watch disconnected. If unexpected, check battery/range and make sure Hiwatch Plus is not reconnecting in the background.',
+    );
+  }, [addLog, cleanupListeners]);
+
+  useEffect(() => {
+    return () => {
+      cleanupListeners();
+      if (deviceRef.current?.gatt?.connected) {
+        deviceRef.current.gatt.disconnect();
+      }
+    };
+  }, [cleanupListeners]);
+
+  const readStandardServices = useCallback(
+    async (discovered: DiscoveredService[]) => {
+      const next: StandardWatchData = { ...INITIAL_STANDARD_DATA };
+
+      const getChar = (svcUuid: string, charUuid: string) =>
+        discovered
+          .find((s) => s.uuid.toLowerCase() === svcUuid)
+          ?.characteristics.find((c) => c.uuid.toLowerCase() === charUuid);
+
+      const tryRead = async (svcUuid: string, charUuid: string): Promise<DataView | null> => {
+        const c = getChar(svcUuid, charUuid);
+        if (!c || !c.characteristic.properties.read) return null;
+        try {
+          const dv = await readCharacteristic(c.characteristic);
+          addLog('READ', `Standard read (${c.label ?? charUuid})`, {
+            serviceUuid: svcUuid,
+            characteristicUuid: charUuid,
+            data: dv,
+          });
+          return dv;
+        } catch {
+          return null;
+        }
+      };
+
+      const batDv = await tryRead(SIG_UUIDS.BATTERY_SERVICE, SIG_UUIDS.BATTERY_LEVEL);
+      if (batDv) next.batteryLevel = decodeBatteryLevel(batDv);
+
+      const nameDv = await tryRead(SIG_UUIDS.GENERIC_ACCESS, SIG_UUIDS.DEVICE_NAME);
+      if (nameDv) next.deviceName = decodeUtf8(nameDv) || null;
+
+      const modelDv = await tryRead(SIG_UUIDS.DEVICE_INFORMATION, SIG_UUIDS.MODEL_NUMBER);
+      if (modelDv) next.modelNumber = decodeUtf8(modelDv) || null;
+
+      const fwDv = await tryRead(SIG_UUIDS.DEVICE_INFORMATION, SIG_UUIDS.FIRMWARE_REVISION);
+      if (fwDv) next.firmwareRevision = decodeUtf8(fwDv) || null;
+
+      const mfgDv = await tryRead(SIG_UUIDS.DEVICE_INFORMATION, SIG_UUIDS.MANUFACTURER_NAME);
+      if (mfgDv) next.manufacturerName = decodeUtf8(mfgDv) || null;
+
+      const hrChar = getChar(SIG_UUIDS.HEART_RATE, SIG_UUIDS.HEART_RATE_MEASUREMENT);
+      if (hrChar?.characteristic.properties.read) {
+        const hrDv = await tryRead(SIG_UUIDS.HEART_RATE, SIG_UUIDS.HEART_RATE_MEASUREMENT);
+        if (hrDv) next.heartRate = decodeHeartRate(hrDv);
+      }
+
+      const timeChar = getChar(SIG_UUIDS.CURRENT_TIME, SIG_UUIDS.CURRENT_TIME_CHAR);
+      next.hasStandardTimeService = Boolean(timeChar);
+
+      setStandardData(next);
+    },
+    [addLog],
+  );
+
+  const connect = useCallback(async () => {
+    setError(null);
+    setStatus('connecting');
+    addLog('INFO', 'Opening Web Bluetooth device picker...');
+
+    try {
+      const result = await connectAndDiscover();
+
+      if (deviceRef.current && deviceRef.current !== result.device) {
+        deviceRef.current.removeEventListener('gattserverdisconnected', handleDisconnectEvent);
+      }
+
+      deviceRef.current = result.device;
+      result.device.addEventListener('gattserverdisconnected', handleDisconnectEvent);
+
+      const name = result.device.name || 'Unnamed BLE Device';
+      const id = result.device.id;
+
+      setDeviceInfo({ name, id });
+      setServices(result.services);
+      setStatus('connected');
+
+      const totalChars = result.services.reduce((sum, s) => sum + s.characteristics.length, 0);
+      addLog(
+        'INFO',
+        `Connected to "${name}" (${id}). Discovered ${result.services.length} services and ${totalChars} characteristics.`,
+      );
+
+      setProtocolMap((prev) => {
+        const updated: ProtocolMap = {
+          ...prev,
+          deviceName: name,
+          deviceId: id,
+          updatedAt: new Date().toISOString(),
+          services: snapshotServices(result.services),
+        };
+        saveProtocolMap(updated);
+        return updated;
+      });
+
+      await readStandardServices(result.services);
+    } catch (err) {
+      const msg = formatBleError(err);
+      setError(msg);
+      setStatus('disconnected');
+      addLog('ERROR', msg);
+    }
+  }, [addLog, handleDisconnectEvent, readStandardServices]);
+
+  const disconnect = useCallback(() => {
+    cleanupListeners();
+    if (deviceRef.current?.gatt?.connected) {
+      deviceRef.current.gatt.disconnect();
+    } else {
+      handleDisconnectEvent();
+    }
+  }, [cleanupListeners, handleDisconnectEvent]);
+
+  const readChar = useCallback(
+    async (serviceUuid: string, characteristicUuid: string) => {
+      const target = findCharacteristic(serviceUuid, characteristicUuid);
+      if (!target) {
+        addLog('ERROR', `Characteristic ${characteristicUuid} not found.`);
+        return;
+      }
+      try {
+        const dv = await readCharacteristic(target.characteristic);
+        addLog('READ', `Read ${target.label ?? target.uuid}`, {
+          serviceUuid,
+          characteristicUuid,
+          data: dv,
+        });
+
+        if (characteristicUuid.toLowerCase() === SIG_UUIDS.BATTERY_LEVEL) {
+          setStandardData((prev) => ({ ...prev, batteryLevel: decodeBatteryLevel(dv) }));
+        } else if (characteristicUuid.toLowerCase() === SIG_UUIDS.HEART_RATE_MEASUREMENT) {
+          setStandardData((prev) => ({ ...prev, heartRate: decodeHeartRate(dv) }));
+        }
+      } catch (err) {
+        const msg = formatBleError(err);
+        setError(msg);
+        addLog('ERROR', `Read failed: ${msg}`, { serviceUuid, characteristicUuid });
+      }
+    },
+    [addLog, findCharacteristic],
+  );
+
+  const toggleNotify = useCallback(
+    async (serviceUuid: string, characteristicUuid: string) => {
+      const target = findCharacteristic(serviceUuid, characteristicUuid);
+      if (!target) {
+        addLog('ERROR', `Characteristic ${characteristicUuid} not found.`);
+        return;
+      }
+
+      const key = `${serviceUuid}:${characteristicUuid}`.toLowerCase();
+      const isEnabled = Boolean(activeNotifyUuids[key]);
+
+      try {
+        if (isEnabled) {
+          await setCharacteristicNotifications(target.characteristic, false);
+          const existing = notifyListenersRef.current.get(key);
+          if (existing) {
+            existing.char.removeEventListener('characteristicvaluechanged', existing.handler);
+            notifyListenersRef.current.delete(key);
+          }
+          setActiveNotifyUuids((prev) => ({ ...prev, [key]: false }));
+          addLog('INFO', `Stopped notifications on ${target.label ?? target.uuid}`, {
+            serviceUuid,
+            characteristicUuid,
+          });
+        } else {
+          const handler = (event: Event) => {
+            const c = event.target as BluetoothRemoteGATTCharacteristic;
+            if (!c.value) return;
+            addLog('NOTIFY', `Notification from ${target.label ?? target.uuid}`, {
+              serviceUuid,
+              characteristicUuid,
+              data: c.value,
+            });
+            if (characteristicUuid.toLowerCase() === SIG_UUIDS.BATTERY_LEVEL) {
+              setStandardData((prev) => ({
+                ...prev,
+                batteryLevel: decodeBatteryLevel(c.value!),
+              }));
+            } else if (characteristicUuid.toLowerCase() === SIG_UUIDS.HEART_RATE_MEASUREMENT) {
+              setStandardData((prev) => ({
+                ...prev,
+                heartRate: decodeHeartRate(c.value!),
+              }));
+            }
+          };
+
+          target.characteristic.addEventListener('characteristicvaluechanged', handler);
+          await setCharacteristicNotifications(target.characteristic, true);
+          notifyListenersRef.current.set(key, { char: target.characteristic, handler });
+          setActiveNotifyUuids((prev) => ({ ...prev, [key]: true }));
+          addLog('INFO', `Started notifications on ${target.label ?? target.uuid}`, {
+            serviceUuid,
+            characteristicUuid,
+          });
+        }
+      } catch (err) {
+        const msg = formatBleError(err);
+        setError(msg);
+        addLog('ERROR', `Notification toggle failed: ${msg}`, {
+          serviceUuid,
+          characteristicUuid,
+        });
+      }
+    },
+    [activeNotifyUuids, addLog, findCharacteristic],
+  );
+
+  const writeHex = useCallback(
+    async (
+      serviceUuid: string,
+      characteristicUuid: string,
+      hexString: string,
+      withoutResponse?: boolean,
+    ): Promise<boolean> => {
+      const target = findCharacteristic(serviceUuid, characteristicUuid);
+      if (!target) {
+        addLog('ERROR', `Characteristic ${characteristicUuid} not found. Connect to watch first.`);
+        return false;
+      }
+
+      const { bytes, error: parseErr } = parseHexInput(hexString);
+      if (!bytes) {
+        addLog('ERROR', parseErr ?? 'Invalid HEX input.');
+        return false;
+      }
+
+      try {
+        await writeCharacteristic(target.characteristic, bytes, withoutResponse);
+        addLog('WRITE', `Wrote ${bytes.length} byte(s) to ${target.label ?? target.uuid}`, {
+          serviceUuid,
+          characteristicUuid,
+          data: bytes,
+        });
+        return true;
+      } catch (err) {
+        const msg = formatBleError(err);
+        setError(msg);
+        addLog('ERROR', `Write failed: ${msg}`, { serviceUuid, characteristicUuid });
+        return false;
+      }
+    },
+    [addLog, findCharacteristic],
+  );
+
+  const mapCommand = useCallback(
+    (slot: CommandSlotKey, mapping: MappedCommand) => {
+      setProtocolMap((prev) => {
+        const updated: ProtocolMap = {
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          commands: { ...prev.commands, [slot]: mapping },
+        };
+        saveProtocolMap(updated);
+        return updated;
+      });
+      addLog('INFO', `Mapped command "${slot}" -> ${mapping.characteristicUuid}`);
+    },
+    [addLog],
+  );
+
+  const unmapCommand = useCallback(
+    (slot: CommandSlotKey) => {
+      setProtocolMap((prev) => {
+        const nextCommands = { ...prev.commands };
+        delete nextCommands[slot];
+        const updated: ProtocolMap = {
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          commands: nextCommands,
+        };
+        saveProtocolMap(updated);
+        return updated;
+      });
+      addLog('INFO', `Removed mapping for "${slot}".`);
+    },
+    [addLog],
+  );
+
+  const exportProtocolMap = useCallback(() => {
+    saveProtocolMap(protocolMap);
+    const json = JSON.stringify(protocolMap, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeName = (protocolMap.deviceName || 'watch-protocol-map')
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-');
+    a.href = url;
+    a.download = `${safeName}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    addLog('INFO', 'Exported protocol map to localStorage and downloaded JSON file.');
+  }, [addLog, protocolMap]);
+
+  const importProtocolMap = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = parseProtocolMapJson(text);
+        saveProtocolMap(parsed);
+        setProtocolMap(parsed);
+        addLog(
+          'INFO',
+          `Imported protocol map "${file.name}" (${parsed.services.length} services, ${Object.keys(parsed.commands).length} mapped commands).`,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setError(msg);
+        addLog('ERROR', `Import failed: ${msg}`);
+      }
+    },
+    [addLog],
+  );
+
+  // Phase 2: Sync Time (standard 0x2A2B or user-mapped timeSync)
+  const syncTime = useCallback(async () => {
+    const stdChar = findCharacteristic(SIG_UUIDS.CURRENT_TIME, SIG_UUIDS.CURRENT_TIME_CHAR);
+    if (stdChar && (stdChar.characteristic.properties.write || stdChar.characteristic.properties.writeWithoutResponse)) {
+      const payload = encodeCurrentTime(new Date());
+      try {
+        await writeCharacteristic(stdChar.characteristic, payload);
+        addLog('WRITE', 'Synced current time via standard Current Time (0x2A2B).', {
+          serviceUuid: SIG_UUIDS.CURRENT_TIME,
+          characteristicUuid: SIG_UUIDS.CURRENT_TIME_CHAR,
+          data: payload,
+        });
+        return;
+      } catch (err) {
+        const msg = formatBleError(err);
+        addLog('ERROR', `Standard time sync failed: ${msg}`);
+        return;
+      }
+    }
+
+    const mapped = protocolMap.commands.timeSync;
+    if (!mapped) {
+      addLog(
+        'ERROR',
+        'No standard Current Time service (0x1805) found and no "timeSync" command mapped in Protocol Lab.',
+      );
+      return;
+    }
+
+    await writeHex(
+      mapped.serviceUuid,
+      mapped.characteristicUuid,
+      mapped.commandHex,
+      mapped.writeWithoutResponse,
+    );
+  }, [addLog, findCharacteristic, protocolMap.commands.timeSync, writeHex]);
+
+  const setTimeFormat = useCallback(
+    async (mode: '12h' | '24h') => {
+      const slot = mode === '12h' ? 'timeFormat12h' : 'timeFormat24h';
+      const mapped = protocolMap.commands[slot];
+      if (!mapped) {
+        addLog(
+          'ERROR',
+          `This watch firmware has no discovered "${mode}" command mapped yet. Discover it in Protocol Lab first.`,
+        );
+        return;
+      }
+      await writeHex(
+        mapped.serviceUuid,
+        mapped.characteristicUuid,
+        mapped.commandHex,
+        mapped.writeWithoutResponse,
+      );
+    },
+    [addLog, protocolMap.commands, writeHex],
+  );
+
+  // Phase 3: Watch Controls (strictly using discovered/mapped commands)
+  const runMappedCommand = useCallback(
+    async (slot: CommandSlotKey, overrideHex?: string) => {
+      const mapped = protocolMap.commands[slot];
+      if (!mapped) {
+        addLog('ERROR', `Command "${slot}" is not mapped yet. Discover it in Protocol Lab first.`);
+        return false;
+      }
+      return writeHex(
+        mapped.serviceUuid,
+        mapped.characteristicUuid,
+        overrideHex ?? mapped.commandHex,
+        mapped.writeWithoutResponse,
+      );
+    },
+    [addLog, protocolMap.commands, writeHex],
+  );
+
+  const sendTestNotification = useCallback(
+    async (text: string) => {
+      const mapped = protocolMap.commands.notification;
+      if (!mapped) {
+        addLog(
+          'ERROR',
+          'No notification characteristic mapped yet. Discover it in Protocol Lab first.',
+        );
+        return false;
+      }
+      const target = findCharacteristic(mapped.serviceUuid, mapped.characteristicUuid);
+      if (!target) {
+        addLog('ERROR', 'Mapped notification characteristic not found on connected watch.');
+        return false;
+      }
+
+      const prefix = mapped.commandHex.trim()
+        ? parseHexInput(mapped.commandHex).bytes ?? new Uint8Array(0)
+        : new Uint8Array(0);
+      const textBytes = new TextEncoder().encode(text);
+      const payload = new Uint8Array(prefix.length + textBytes.length);
+      payload.set(prefix, 0);
+      payload.set(textBytes, prefix.length);
+
+      try {
+        await writeCharacteristic(target.characteristic, payload, mapped.writeWithoutResponse);
+        addLog('WRITE', `Sent test notification "${text}" (${payload.length} bytes)`, {
+          serviceUuid: mapped.serviceUuid,
+          characteristicUuid: mapped.characteristicUuid,
+          data: payload,
+        });
+        return true;
+      } catch (err) {
+        const msg = formatBleError(err);
+        addLog('ERROR', `Notification send failed: ${msg}`);
+        return false;
+      }
+    },
+    [addLog, findCharacteristic, protocolMap.commands.notification],
+  );
+
+  const uploadWatchFace = useCallback(
+    async (file: File, chunkSize = 20) => {
+      const mapped = protocolMap.commands.watchFace;
+      if (!mapped) {
+        addLog(
+          'ERROR',
+          'No watchFace characteristic mapped yet. Discover it in Protocol Lab first.',
+        );
+        return;
+      }
+      const target = findCharacteristic(mapped.serviceUuid, mapped.characteristicUuid);
+      if (!target) {
+        addLog('ERROR', 'Mapped watchFace characteristic not found on connected watch.');
+        return;
+      }
+
+      const raw = new Uint8Array(await file.arrayBuffer());
+      const total = Math.max(1, Math.ceil(raw.length / chunkSize));
+      setUploadProgress({ sent: 0, total });
+      addLog(
+        'INFO',
+        `Starting watch face upload "${file.name}" (${raw.length} bytes in ${total} chunks of ${chunkSize}B)...`,
+      );
+
+      try {
+        for (let i = 0; i < total; i++) {
+          const slice = raw.slice(i * chunkSize, (i + 1) * chunkSize);
+          await writeCharacteristic(target.characteristic, slice, mapped.writeWithoutResponse);
+          setUploadProgress({ sent: i + 1, total });
+        }
+        addLog('INFO', `Watch face upload complete (${total}/${total} chunks sent).`);
+      } catch (err) {
+        const msg = formatBleError(err);
+        setError(msg);
+        addLog('ERROR', `Watch face upload failed at chunk: ${msg}`);
+      }
+    },
+    [addLog, findCharacteristic, protocolMap.commands.watchFace],
+  );
+
+  return {
+    supported,
+    status,
+    error,
+    setError,
+    deviceInfo,
+    services,
+    logs,
+    clearLogs,
+    activeNotifyUuids,
+    standardData,
+    protocolMap,
+    uploadProgress,
+    connect,
+    disconnect,
+    readChar,
+    toggleNotify,
+    writeHex,
+    mapCommand,
+    unmapCommand,
+    exportProtocolMap,
+    importProtocolMap,
+    syncTime,
+    setTimeFormat,
+    runMappedCommand,
+    sendTestNotification,
+    uploadWatchFace,
+  };
+}

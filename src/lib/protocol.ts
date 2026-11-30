@@ -1,0 +1,244 @@
+// Official Bluetooth SIG 16-bit UUIDs normalized to 128-bit lowercase strings.
+// No vendor-specific UUIDs or commands are defined here — those must be discovered from the watch.
+
+export const SIG_UUIDS = {
+  // Services
+  GENERIC_ACCESS: '00001800-0000-1000-8000-00805f9b34fb',
+  GENERIC_ATTRIBUTE: '00001801-0000-1000-8000-00805f9b34fb',
+  CURRENT_TIME: '00001805-0000-1000-8000-00805f9b34fb',
+  DEVICE_INFORMATION: '0000180a-0000-1000-8000-00805f9b34fb',
+  HEART_RATE: '0000180d-0000-1000-8000-00805f9b34fb',
+  BATTERY_SERVICE: '0000180f-0000-1000-8000-00805f9b34fb',
+
+  // Characteristics
+  DEVICE_NAME: '00002a00-0000-1000-8000-00805f9b34fb',
+  BATTERY_LEVEL: '00002a19-0000-1000-8000-00805f9b34fb',
+  MODEL_NUMBER: '00002a24-0000-1000-8000-00805f9b34fb',
+  SERIAL_NUMBER: '00002a25-0000-1000-8000-00805f9b34fb',
+  FIRMWARE_REVISION: '00002a26-0000-1000-8000-00805f9b34fb',
+  HARDWARE_REVISION: '00002a27-0000-1000-8000-00805f9b34fb',
+  SOFTWARE_REVISION: '00002a28-0000-1000-8000-00805f9b34fb',
+  MANUFACTURER_NAME: '00002a29-0000-1000-8000-00805f9b34fb',
+  CURRENT_TIME_CHAR: '00002a2b-0000-1000-8000-00805f9b34fb',
+  HEART_RATE_MEASUREMENT: '00002a37-0000-1000-8000-00805f9b34fb',
+} as const;
+
+const KNOWN_SIG_LABELS: Record<string, string> = {
+  [SIG_UUIDS.GENERIC_ACCESS]: 'Generic Access',
+  [SIG_UUIDS.GENERIC_ATTRIBUTE]: 'Generic Attribute',
+  [SIG_UUIDS.CURRENT_TIME]: 'Current Time Service',
+  [SIG_UUIDS.DEVICE_INFORMATION]: 'Device Information',
+  [SIG_UUIDS.HEART_RATE]: 'Heart Rate',
+  [SIG_UUIDS.BATTERY_SERVICE]: 'Battery Service',
+  [SIG_UUIDS.DEVICE_NAME]: 'Device Name',
+  [SIG_UUIDS.BATTERY_LEVEL]: 'Battery Level',
+  [SIG_UUIDS.MODEL_NUMBER]: 'Model Number',
+  [SIG_UUIDS.SERIAL_NUMBER]: 'Serial Number',
+  [SIG_UUIDS.FIRMWARE_REVISION]: 'Firmware Revision',
+  [SIG_UUIDS.HARDWARE_REVISION]: 'Hardware Revision',
+  [SIG_UUIDS.SOFTWARE_REVISION]: 'Software Revision',
+  [SIG_UUIDS.MANUFACTURER_NAME]: 'Manufacturer Name',
+  [SIG_UUIDS.CURRENT_TIME_CHAR]: 'Current Time',
+  [SIG_UUIDS.HEART_RATE_MEASUREMENT]: 'Heart Rate Measurement',
+};
+
+export function getUuidLabel(uuid: string): string | null {
+  return KNOWN_SIG_LABELS[uuid.toLowerCase()] ?? null;
+}
+
+export function shortUuid(uuid: string): string {
+  const lower = uuid.toLowerCase();
+  if (lower.startsWith('0000') && lower.endsWith('-0000-1000-8000-00805f9b34fb')) {
+    return `0x${lower.slice(4, 8).toUpperCase()}`;
+  }
+  return lower;
+}
+
+export interface FormattedBytes {
+  hex: string;
+  ascii: string;
+  decimal: string;
+  bytes: number[];
+}
+
+export function formatBytes(data: DataView | Uint8Array): FormattedBytes {
+  const arr =
+    data instanceof Uint8Array
+      ? data
+      : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+
+  const bytes = Array.from(arr);
+  const hex = bytes.map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+  const ascii = bytes
+    .map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.'))
+    .join('');
+  const decimal = bytes.join(' ');
+
+  return { hex, ascii, decimal, bytes };
+}
+
+export function parseHexInput(input: string): { bytes: Uint8Array | null; error: string | null } {
+  const cleaned = input
+    .trim()
+    .replace(/0x/gi, '')
+    .replace(/[,;:\-\s]+/g, ' ')
+    .trim();
+
+  if (!cleaned) {
+    return { bytes: null, error: 'Enter at least one HEX byte (example: 09 0E 1E 00).' };
+  }
+
+  // Allow either space-separated bytes ("09 0E") or continuous hex ("090E")
+  const tokens = cleaned.includes(' ')
+    ? cleaned.split(' ')
+    : cleaned.match(/.{1,2}/g) ?? [];
+
+  const parsed: number[] = [];
+  for (const token of tokens) {
+    if (!/^[0-9a-fA-F]{1,2}$/.test(token)) {
+      return { bytes: null, error: `Invalid HEX byte "${token}". Use 00-FF.` };
+    }
+    parsed.push(parseInt(token, 16));
+  }
+
+  return { bytes: new Uint8Array(parsed), error: null };
+}
+
+export function decodeBatteryLevel(dv: DataView): number | null {
+  if (dv.byteLength < 1) return null;
+  const val = dv.getUint8(0);
+  return val <= 100 ? val : null;
+}
+
+export function decodeUtf8(dv: DataView): string {
+  const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes).replace(/\0+$/, '').trim();
+}
+
+export function decodeHeartRate(dv: DataView): number | null {
+  if (dv.byteLength < 2) return null;
+  const flags = dv.getUint8(0);
+  const is16Bit = (flags & 0x01) !== 0;
+  if (is16Bit) {
+    return dv.byteLength >= 3 ? dv.getUint16(1, true) : null;
+  }
+  return dv.getUint8(1);
+}
+
+// Standard Bluetooth SIG Current Time Service (0x2A2B) 10-byte payload
+export function encodeCurrentTime(date: Date): Uint8Array {
+  const buf = new ArrayBuffer(10);
+  const dv = new DataView(buf);
+  dv.setUint16(0, date.getFullYear(), true);
+  dv.setUint8(2, date.getMonth() + 1);
+  dv.setUint8(3, date.getDate());
+  dv.setUint8(4, date.getHours());
+  dv.setUint8(5, date.getMinutes());
+  dv.setUint8(6, date.getSeconds());
+  // Day of week: 1=Monday .. 7=Sunday in BLE CTS
+  const jsDay = date.getDay();
+  dv.setUint8(7, jsDay === 0 ? 7 : jsDay);
+  dv.setUint8(8, Math.floor((date.getMilliseconds() / 1000) * 256));
+  dv.setUint8(9, 0x01); // Manual time update
+  return new Uint8Array(buf);
+}
+
+// Protocol Map persistence (discovered services + user-mapped commands)
+export type CommandSlotKey =
+  | 'timeSync'
+  | 'timeFormat12h'
+  | 'timeFormat24h'
+  | 'findWatch'
+  | 'brightness'
+  | 'alarm'
+  | 'watchFace'
+  | 'notification';
+
+export const COMMAND_SLOT_LABELS: Record<CommandSlotKey, string> = {
+  timeSync: 'Sync Time',
+  timeFormat12h: 'Time Format 12h',
+  timeFormat24h: 'Time Format 24h',
+  findWatch: 'Find Watch (Vibrate / Ring)',
+  brightness: 'Brightness Control',
+  alarm: 'Alarm List / Set',
+  watchFace: 'Watch Face Upload',
+  notification: 'Send Notification',
+};
+
+export interface MappedCommand {
+  serviceUuid: string;
+  characteristicUuid: string;
+  commandHex: string;
+  writeWithoutResponse?: boolean;
+  notes?: string;
+}
+
+export interface DiscoveredCharSnapshot {
+  uuid: string;
+  label: string | null;
+  properties: string[];
+}
+
+export interface DiscoveredServiceSnapshot {
+  uuid: string;
+  label: string | null;
+  characteristics: DiscoveredCharSnapshot[];
+}
+
+export interface ProtocolMap {
+  deviceName: string;
+  deviceId: string;
+  updatedAt: string;
+  services: DiscoveredServiceSnapshot[];
+  commands: Partial<Record<CommandSlotKey, MappedCommand>>;
+}
+
+const STORAGE_KEY = 'watch_control_protocol_map_v1';
+
+export function createEmptyProtocolMap(): ProtocolMap {
+  return {
+    deviceName: '',
+    deviceId: '',
+    updatedAt: new Date().toISOString(),
+    services: [],
+    commands: {},
+  };
+}
+
+export function loadProtocolMap(): ProtocolMap {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createEmptyProtocolMap();
+    const parsed = JSON.parse(raw) as Partial<ProtocolMap>;
+    return {
+      deviceName: parsed.deviceName ?? '',
+      deviceId: parsed.deviceId ?? '',
+      updatedAt: parsed.updatedAt ?? new Date().toISOString(),
+      services: Array.isArray(parsed.services) ? parsed.services : [],
+      commands: parsed.commands && typeof parsed.commands === 'object' ? parsed.commands : {},
+    };
+  } catch {
+    return createEmptyProtocolMap();
+  }
+}
+
+export function saveProtocolMap(map: ProtocolMap): void {
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify({ ...map, updatedAt: new Date().toISOString() }, null, 2),
+  );
+}
+
+export function parseProtocolMapJson(jsonText: string): ProtocolMap {
+  const parsed = JSON.parse(jsonText) as Partial<ProtocolMap>;
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.services)) {
+    throw new Error('Invalid protocol map JSON: missing "services" array.');
+  }
+  return {
+    deviceName: String(parsed.deviceName ?? ''),
+    deviceId: String(parsed.deviceId ?? ''),
+    updatedAt: String(parsed.updatedAt ?? new Date().toISOString()),
+    services: parsed.services,
+    commands: parsed.commands && typeof parsed.commands === 'object' ? parsed.commands : {},
+  };
+}
