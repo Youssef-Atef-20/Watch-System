@@ -17,6 +17,8 @@ import {
   decodeUtf8,
   encodeCurrentTime,
   encodeLy736dBind,
+  encodeLy736dCmd12Key,
+  encodeLy736dDialInfo,
   encodeLy736dNotification,
   encodeLy736dPair,
   encodeLy736dTime,
@@ -61,6 +63,15 @@ export interface StandardWatchData {
   hasStandardTimeService: boolean;
 }
 
+export interface TimeFormatProbeResult {
+  key: number;
+  keyHex: string;
+  sentHex?: string;
+  rxAck?: string;
+  hasValidAck: boolean;
+  testedAt?: string;
+}
+
 const INITIAL_STANDARD_DATA: StandardWatchData = {
   batteryLevel: null,
   deviceName: null,
@@ -94,8 +105,15 @@ export function useWatch() {
   const [uploadProgress, setUploadProgress] = useState<{ sent: number; total: number } | null>(
     null,
   );
+  const [timeSyncedAt, setTimeSyncedAt] = useState<string | null>(null);
+  const [dialInfoResponse, setDialInfoResponse] = useState<string | null>(null);
+  const [timeFormatProbes, setTimeFormatProbes] = useState<
+    Record<number, TimeFormatProbeResult>
+  >({});
 
   const deviceRef = useRef<BluetoothDevice | null>(null);
+  const lastProbedKeyRef = useRef<number | null>(null);
+  const awaitDialInfoRef = useRef<boolean>(false);
   const logIdRef = useRef(1);
   const notifyListenersRef = useRef<
     Map<string, { char: BluetoothRemoteGATTCharacteristic; handler: (e: Event) => void }>
@@ -163,6 +181,10 @@ export function useWatch() {
     setReadValues({});
     setStandardData(INITIAL_STANDARD_DATA);
     setUploadProgress(null);
+    setTimeSyncedAt(null);
+    setDialInfoResponse(null);
+    lastProbedKeyRef.current = null;
+    awaitDialInfoRef.current = false;
     console.log('[BLE] Watch disconnected');
     addLog(
       'INFO',
@@ -304,11 +326,49 @@ export function useWatch() {
           const handler = (event: Event) => {
             const c = event.target as BluetoothRemoteGATTCharacteristic;
             if (!c.value) return;
+            const formatted = formatBytes(c.value);
             addLog('NOTIFY', `Notification from ${rxChar.label ?? rxChar.uuid}`, {
               serviceUuid: rxSvc.uuid,
               characteristicUuid: rxChar.uuid,
               data: c.value,
             });
+
+            if (awaitDialInfoRef.current) {
+              setDialInfoResponse(formatted.hex);
+              awaitDialInfoRef.current = false;
+            }
+
+            const bytes = formatted.bytes;
+            if (
+              bytes.length >= 5 &&
+              bytes[0] === 0xdc &&
+              bytes[1] === 0x00 &&
+              bytes[2] === 0x05 &&
+              bytes[3] === 0x12
+            ) {
+              const ackKey = bytes[4];
+              setTimeFormatProbes((prev) => {
+                const existing = prev[ackKey] ?? {
+                  key: ackKey,
+                  keyHex: `0x${ackKey.toString(16).padStart(2, '0').toUpperCase()}`,
+                  hasValidAck: false,
+                };
+                return {
+                  ...prev,
+                  [ackKey]: { ...existing, rxAck: formatted.hex, hasValidAck: true },
+                };
+              });
+            } else if (lastProbedKeyRef.current !== null) {
+              const k = lastProbedKeyRef.current;
+              setTimeFormatProbes((prev) => {
+                const existing = prev[k];
+                if (!existing) return prev;
+                return {
+                  ...prev,
+                  [k]: { ...existing, rxAck: formatted.hex },
+                };
+              });
+            }
           };
           rxChar.characteristic.addEventListener('characteristicvaluechanged', handler);
           await setCharacteristicNotifications(rxChar.characteristic, true);
@@ -487,6 +547,12 @@ export function useWatch() {
 
   const mapCommand = useCallback(
     (slot: CommandSlotKey, mapping: MappedCommand) => {
+      if (slot === 'watchFace' && mapping.characteristicUuid.toLowerCase().startsWith('00002a23')) {
+        const msg = 'Cannot map watchFace to 00002a23 (System ID is read-only).';
+        setError(msg);
+        addLog('ERROR', msg);
+        return;
+      }
       setProtocolMap((prev) => {
         const updated: ProtocolMap = {
           ...prev,
@@ -565,13 +631,14 @@ export function useWatch() {
       mapped?.characteristicUuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE
     ) {
       const payload = encodeLy736dTime(new Date());
-      await writeHex(
+      const ok = await writeHex(
         mapped.serviceUuid,
         mapped.characteristicUuid,
         bytesToHex(payload),
         mapped.writeWithoutResponse,
       );
-      return;
+      if (ok) setTimeSyncedAt(nowTimestamp());
+      return ok;
     }
 
     const stdChar = findCharacteristic(SIG_UUIDS.CURRENT_TIME, SIG_UUIDS.CURRENT_TIME_CHAR);
@@ -584,11 +651,12 @@ export function useWatch() {
           characteristicUuid: SIG_UUIDS.CURRENT_TIME_CHAR,
           data: payload,
         });
-        return;
+        setTimeSyncedAt(nowTimestamp());
+        return true;
       } catch (err) {
         const msg = formatBleError(err);
         addLog('ERROR', `Standard time sync failed: ${msg}`);
-        return;
+        return false;
       }
     }
 
@@ -597,19 +665,21 @@ export function useWatch() {
         'ERROR',
         'No standard Current Time service (0x1805) found and no "timeSync" command mapped in Protocol Lab.',
       );
-      return;
+      return false;
     }
 
-    await writeHex(
+    const ok = await writeHex(
       mapped.serviceUuid,
       mapped.characteristicUuid,
       mapped.commandHex,
       mapped.writeWithoutResponse,
     );
+    if (ok) setTimeSyncedAt(nowTimestamp());
+    return ok;
   }, [addLog, findCharacteristic, protocolMap.commands.timeSync, writeHex]);
 
   const setTimeFormat = useCallback(
-    async (mode: '12h' | '24h') => {
+    async (mode: '12h' | '24h'): Promise<boolean> => {
       const slot = mode === '12h' ? 'timeFormat12h' : 'timeFormat24h';
       const mapped = protocolMap.commands[slot];
       if (!mapped) {
@@ -617,9 +687,9 @@ export function useWatch() {
           'ERROR',
           `This watch firmware has no discovered "${mode}" command mapped yet. Discover it in Protocol Lab first.`,
         );
-        return;
+        return false;
       }
-      await writeHex(
+      return writeHex(
         mapped.serviceUuid,
         mapped.characteristicUuid,
         mapped.commandHex,
@@ -640,6 +710,89 @@ export function useWatch() {
       await writeHex(serviceUuid, charUuid, hex, mapped?.writeWithoutResponse);
     },
     [addLog, protocolMap.commands.timeSync, writeHex],
+  );
+
+  const readDialInfo = useCallback(async () => {
+    const hex = bytesToHex(encodeLy736dDialInfo());
+    awaitDialInfoRef.current = true;
+    addLog('INFO', `Read Dial Info (cmd 0x20) -> ${hex}`);
+    return writeHex(NORDIC_UART_UUIDS.SERVICE, NORDIC_UART_UUIDS.TX_WRITE, hex, true);
+  }, [addLog, writeHex]);
+
+  const probeTimeFormatKey = useCallback(
+    async (key: number, value: 0 | 1) => {
+      const keyHex = `0x${key.toString(16).padStart(2, '0').toUpperCase()}`;
+      const sentHex = bytesToHex(encodeLy736dCmd12Key(key, value));
+      const testedAt = nowTimestamp();
+      lastProbedKeyRef.current = key;
+      setTimeFormatProbes((prev) => ({
+        ...prev,
+        [key]: {
+          key,
+          keyHex,
+          sentHex,
+          rxAck: prev[key]?.rxAck,
+          hasValidAck: prev[key]?.hasValidAck ?? false,
+          testedAt,
+        },
+      }));
+      addLog(
+        'INFO',
+        `Time Format Probe key=${keyHex} value=${value === 0 ? '00 (12h)' : '01 (24h)'} at ${testedAt} -> ${sentHex}`,
+      );
+      return writeHex(NORDIC_UART_UUIDS.SERVICE, NORDIC_UART_UUIDS.TX_WRITE, sentHex, true);
+    },
+    [addLog, writeHex],
+  );
+
+  const confirmTimeFormatKey = useCallback(
+    (key: number) => {
+      const probe = timeFormatProbes[key];
+      if (!probe?.hasValidAck) {
+        addLog(
+          'ERROR',
+          `Cannot mark key 0x${key.toString(16).toUpperCase()} as Mapped without RX ACK DC 00 05 12 ${key.toString(16).padStart(2, '0').toUpperCase()}.`,
+        );
+        return false;
+      }
+      mapCommand('timeFormat12h', {
+        serviceUuid: NORDIC_UART_UUIDS.SERVICE,
+        characteristicUuid: NORDIC_UART_UUIDS.TX_WRITE,
+        commandHex: bytesToHex(encodeLy736dCmd12Key(key, 0x00)),
+        writeWithoutResponse: true,
+        notes: `Confirmed key ${probe.keyHex} (12h) with RX ACK ${probe.rxAck}`,
+      });
+      mapCommand('timeFormat24h', {
+        serviceUuid: NORDIC_UART_UUIDS.SERVICE,
+        characteristicUuid: NORDIC_UART_UUIDS.TX_WRITE,
+        commandHex: bytesToHex(encodeLy736dCmd12Key(key, 0x01)),
+        writeWithoutResponse: true,
+        notes: `Confirmed key ${probe.keyHex} (24h) with RX ACK ${probe.rxAck}`,
+      });
+      return true;
+    },
+    [addLog, mapCommand, timeFormatProbes],
+  );
+
+  const mapCapturedTimeFormatHex = useCallback(
+    (mode: '12h' | '24h', rawHex: string): boolean => {
+      const { bytes, error: parseErr } = parseHexInput(rawHex);
+      if (!bytes) {
+        setError(parseErr ?? 'Invalid HEX');
+        addLog('ERROR', parseErr ?? 'Invalid captured HEX');
+        return false;
+      }
+      const slot = mode === '12h' ? 'timeFormat12h' : 'timeFormat24h';
+      mapCommand(slot, {
+        serviceUuid: NORDIC_UART_UUIDS.SERVICE,
+        characteristicUuid: NORDIC_UART_UUIDS.TX_WRITE,
+        commandHex: bytesToHex(bytes),
+        writeWithoutResponse: true,
+        notes: `Captured from LaxaFit Pro (${mode})`,
+      });
+      return true;
+    },
+    [addLog, mapCommand],
   );
 
   // Phase 3: Watch Controls (strictly using discovered/mapped commands)
@@ -781,6 +934,9 @@ export function useWatch() {
     standardData,
     protocolMap,
     uploadProgress,
+    timeSyncedAt,
+    dialInfoResponse,
+    timeFormatProbes,
     connect,
     disconnect,
     readChar,
@@ -793,6 +949,10 @@ export function useWatch() {
     syncTime,
     setTimeFormat,
     testSyncTimeFormat,
+    readDialInfo,
+    probeTimeFormatKey,
+    confirmTimeFormatKey,
+    mapCapturedTimeFormatHex,
     runMappedCommand,
     sendPairHandshake,
     sendBindHandshake,

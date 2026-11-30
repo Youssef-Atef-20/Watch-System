@@ -230,6 +230,21 @@ export function encodeLy736dFindWatch(enable = true): Uint8Array {
   ]);
 }
 
+// Read Dial Info (cmd 0x20) from OpenWatch README
+export function encodeLy736dDialInfo(): Uint8Array {
+  return new Uint8Array([0xcd, 0x00, 0x05, 0x20, 0x01, 0x02, 0x00, 0x00]);
+}
+
+// Candidate cmd 0x12 key/value probe: CD 00 06 12 01 <KEY> 00 01 <VALUE>
+export function encodeLy736dCmd12Key(key: number, value: number): Uint8Array {
+  return new Uint8Array([0xcd, 0x00, 0x06, 0x12, 0x01, key & 0xff, 0x00, 0x01, value & 0xff]);
+}
+
+export const CANDIDATE_TIME_FORMAT_KEYS = [
+  0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+  0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x13, 0x14, 0x15,
+] as const;
+
 export function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
@@ -339,6 +354,11 @@ export function normalizeProtocolMap(map: ProtocolMap): ProtocolMap {
       writeWithoutResponse: commands.notification?.writeWithoutResponse ?? true,
       notes: 'LY736D Protocol.kt pushNotification',
     };
+  }
+
+  // Guard: watchFace must never map to 00002a23 (System ID read-only)
+  if (commands.watchFace?.characteristicUuid.toLowerCase().startsWith('00002a23')) {
+    delete commands.watchFace;
   }
 
   return { ...map, commands };

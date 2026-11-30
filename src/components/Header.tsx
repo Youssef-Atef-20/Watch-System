@@ -16,6 +16,8 @@ export interface HeaderProps {
   batteryLevel: number | null;
   supported: boolean;
   error: string | null;
+  mode: 'simple' | 'advanced';
+  onToggleMode: () => void;
   onDismissError: () => void;
   onConnect: () => void;
   onDisconnect: () => void;
@@ -28,6 +30,8 @@ export function Header({
   batteryLevel,
   supported,
   error,
+  mode,
+  onToggleMode,
   onDismissError,
   onConnect,
   onDisconnect,
@@ -46,16 +50,29 @@ export function Header({
           <div className="brand-text">
             <h1>{displayName}</h1>
             <div className="brand-sub">
-              {deviceId ? `ID: ${deviceId}` : 'Web Bluetooth BLE Controller & Explorer'}
+              {mode === 'simple'
+                ? 'Smartwatch Companion'
+                : deviceId
+                  ? `ID: ${deviceId}`
+                  : 'Web Bluetooth BLE Controller & Explorer'}
             </div>
-            <div className="brand-sub mono" style={{ fontSize: 11, marginTop: 2 }}>
-              Bluetooth supported: {supported ? 'yes' : 'no'} | Secure context:{' '}
-              {secureContext ? 'yes' : 'no'} | URL: {currentUrl}
-            </div>
+            {mode === 'advanced' && (
+              <div className="brand-sub mono" style={{ fontSize: 11, marginTop: 2 }}>
+                Bluetooth supported: {supported ? 'yes' : 'no'} | Secure context:{' '}
+                {secureContext ? 'yes' : 'no'} | URL: {currentUrl}
+              </div>
+            )}
           </div>
         </div>
 
         <div className="topbar-actions">
+          <button
+            type="button"
+            className={`btn btn-sm ${mode === 'advanced' ? 'btn-active' : ''}`}
+            onClick={onToggleMode}
+          >
+            {mode === 'simple' ? 'Advanced Mode' : 'Simple Mode'}
+          </button>
           <div className={`status-pill ${status}`}>
             <span className="status-dot" />
             {status === 'connected'

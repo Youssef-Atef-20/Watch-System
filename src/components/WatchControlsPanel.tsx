@@ -153,15 +153,15 @@ export function WatchControlsPanel({
 
         <div className="control-box">
           <div className="control-box-head">
-            <span className="control-box-title">Watch Face Upload (.bin / image)</span>
+            <span className="control-box-title">Watch Face Upload (.bin only)</span>
             <span className="muted-note">
-              {uploadProgress ? `${uploadProgress.sent}/${uploadProgress.total}` : 'Idle'}
+              {uploadProgress ? `${uploadProgress.sent}/${uploadProgress.total}` : 'JPG disabled'}
             </span>
           </div>
 
           <input
             type="file"
-            accept=".bin,image/*"
+            accept=".bin"
             onChange={(e) => setFaceFile(e.target.files?.[0] ?? null)}
             className="input"
           />
@@ -201,7 +201,8 @@ export function WatchControlsPanel({
 
           {!commands.watchFace && (
             <div className="muted-note">
-              Not discovered yet — map "watchFace" characteristic in Protocol Lab.
+              JPG upload is not supported on this watch (requires a .bin file and a discovered
+              watchFace characteristic).
             </div>
           )}
         </div>

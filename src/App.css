@@ -634,3 +634,163 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Simple Mode */
+.simple-wrap {
+  max-width: 980px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 18px 24px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.simple-hero {
+  text-align: center;
+  padding: 36px 24px;
+}
+
+.simple-hero-icon {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 14px;
+  border-radius: 18px;
+  display: grid;
+  place-items: center;
+  background: rgba(249, 115, 22, 0.14);
+  border: 1px solid rgba(249, 115, 22, 0.35);
+  color: #fb923c;
+}
+
+.btn-touch {
+  padding: 12px 18px;
+  font-size: 14px;
+  border-radius: 11px;
+}
+
+.btn-touch-sm {
+  padding: 9px 14px;
+  font-size: 13px;
+  border-radius: 9px;
+}
+
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.health-card {
+  background: #0b0e14;
+  border: 1px solid #1e2633;
+  border-radius: 11px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.health-card.ok {
+  border-color: rgba(34, 197, 94, 0.28);
+}
+
+.health-card.warn {
+  border-color: rgba(251, 146, 60, 0.32);
+}
+
+.health-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #f8fafc;
+}
+
+.health-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.health-badge.ok {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+
+.health-badge.warn {
+  background: rgba(251, 146, 60, 0.16);
+  color: #fdba74;
+}
+
+.simple-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.simple-card {
+  background: #0b0e14;
+  border: 1px solid #1e2633;
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.simple-card.muted-card {
+  opacity: 0.72;
+}
+
+.simple-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.simple-card-top h3 {
+  margin: 0 0 3px;
+  font-size: 14px;
+  font-weight: 650;
+  color: #f8fafc;
+}
+
+.simple-icon {
+  color: #fb923c;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* Discovery Probe Table */
+.probe-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.probe-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: #10141b;
+  border: 1px solid #1b222e;
+}
+
+.probe-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
