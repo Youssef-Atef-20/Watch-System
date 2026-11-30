@@ -33,6 +33,7 @@ export function App() {
             timeFormat12hCommand={w.protocolMap.commands.timeFormat12h}
             timeFormat24hCommand={w.protocolMap.commands.timeFormat24h}
             onSyncTime={w.syncTime} onSetTimeFormat={w.setTimeFormat}
+            onTestSyncFormat={w.testSyncTimeFormat}
           />
           <WatchControlsPanel
             isConnected={isConnected} hasNordicUart={w.hasNordicUart}
@@ -46,8 +47,8 @@ export function App() {
         <div className="panel-col">
           <BleExplorer
             status={w.status} services={w.services} activeNotifyUuids={w.activeNotifyUuids}
-            onConnect={w.connect} onReadChar={w.readChar} onToggleNotify={w.toggleNotify}
-            onUseInLab={(svc, chr) => { setLabSvc(svc); setLabChr(chr); }}
+            readValues={w.readValues} onConnect={w.connect} onReadChar={w.readChar}
+            onToggleNotify={w.toggleNotify} onUseInLab={(svc, chr) => { setLabSvc(svc); setLabChr(chr); }}
           />
           <ProtocolLab
             isConnected={isConnected} services={w.services} selectedServiceUuid={labSvc}

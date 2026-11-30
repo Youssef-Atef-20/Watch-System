@@ -9,6 +9,7 @@ export interface TimePanelProps {
   timeFormat24hCommand?: MappedCommand;
   onSyncTime: () => void;
   onSetTimeFormat: (mode: '12h' | '24h') => void;
+  onTestSyncFormat: (mode: '12h' | '24h') => void;
 }
 
 export function TimePanel({
@@ -19,6 +20,7 @@ export function TimePanel({
   timeFormat24hCommand,
   onSyncTime,
   onSetTimeFormat,
+  onTestSyncFormat,
 }: TimePanelProps) {
   return (
     <section className="card">
@@ -79,6 +81,33 @@ export function TimePanel({
             {timeFormat12hCommand || timeFormat24hCommand
               ? 'Mapped time format commands ready.'
               : 'This watch firmware has no discovered 12h / 24h command yet. Map it in Protocol Lab if supported.'}
+          </div>
+        </div>
+
+        <div className="control-box">
+          <div className="control-box-head">
+            <span className="control-box-title">Time Format Experiment (LY736D)</span>
+            <div className="char-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!isConnected}
+                onClick={() => onTestSyncFormat('12h')}
+              >
+                Test Sync 12h
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!isConnected}
+                onClick={() => onTestSyncFormat('24h')}
+              >
+                Test Sync 24h
+              </button>
+            </div>
+          </div>
+          <div className="muted-note">
+            If the watch face does not change, the format flag is not in the time packet.
           </div>
         </div>
       </div>

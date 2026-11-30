@@ -17,13 +17,13 @@ import {
   decodeUtf8,
   encodeCurrentTime,
   encodeLy736dBind,
-  encodeLy736dFindWatch,
   encodeLy736dNotification,
   encodeLy736dPair,
   encodeLy736dTime,
   formatBytes,
   loadProtocolMap,
   NORDIC_UART_UUIDS,
+  normalizeProtocolMap,
   parseHexInput,
   parseProtocolMapJson,
   saveProtocolMap,
@@ -86,6 +86,9 @@ export function useWatch() {
   const [services, setServices] = useState<DiscoveredService[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [activeNotifyUuids, setActiveNotifyUuids] = useState<Record<string, boolean>>({});
+  const [readValues, setReadValues] = useState<
+    Record<string, { hex: string; ascii: string; decimal: string }>
+  >({});
   const [standardData, setStandardData] = useState<StandardWatchData>(INITIAL_STANDARD_DATA);
   const [protocolMap, setProtocolMap] = useState<ProtocolMap>(() => loadProtocolMap());
   const [uploadProgress, setUploadProgress] = useState<{ sent: number; total: number } | null>(
@@ -157,6 +160,7 @@ export function useWatch() {
     setStatus('disconnected');
     setDeviceInfo(null);
     setServices([]);
+    setReadValues({});
     setStandardData(INITIAL_STANDARD_DATA);
     setUploadProgress(null);
     console.log('[BLE] Watch disconnected');
@@ -272,52 +276,56 @@ export function useWatch() {
       );
 
       setProtocolMap((prev) => {
-        const hasNordicTx = result.services.some(
-          (s) =>
-            s.uuid.toLowerCase() === NORDIC_UART_UUIDS.SERVICE &&
-            s.characteristics.some(
-              (c) => c.uuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE,
-            ),
-        );
-        const nextCommands = { ...prev.commands };
-        if (hasNordicTx) {
-          if (!nextCommands.timeSync) {
-            nextCommands.timeSync = {
-              serviceUuid: NORDIC_UART_UUIDS.SERVICE,
-              characteristicUuid: NORDIC_UART_UUIDS.TX_WRITE,
-              commandHex: bytesToHex(encodeLy736dTime(new Date())),
-              notes: 'LY736D Protocol.kt setTime (cmd=0x12, key=0x01)',
-            };
-          }
-          if (!nextCommands.notification) {
-            nextCommands.notification = {
-              serviceUuid: NORDIC_UART_UUIDS.SERVICE,
-              characteristicUuid: NORDIC_UART_UUIDS.TX_WRITE,
-              commandHex: bytesToHex(encodeLy736dNotification('Test', 1)),
-              notes: 'LY736D Protocol.kt pushNotification (cmd=0x12, key=0x12)',
-            };
-          }
-          if (!nextCommands.findWatch) {
-            nextCommands.findWatch = {
-              serviceUuid: NORDIC_UART_UUIDS.SERVICE,
-              characteristicUuid: NORDIC_UART_UUIDS.TX_WRITE,
-              commandHex: bytesToHex(encodeLy736dFindWatch(true)),
-              notes: 'LY736D Protocol.kt findWatch(true)',
-            };
-          }
-        }
-
-        const updated: ProtocolMap = {
+        const updated = normalizeProtocolMap({
           ...prev,
           deviceName: name,
           deviceId: id,
           updatedAt: new Date().toISOString(),
           services: snapshotServices(result.services),
-          commands: nextCommands,
-        };
+        });
         saveProtocolMap(updated);
         return updated;
       });
+
+      // Auto-start notifications on Nordic UART RX (6e400003-...) right after connect
+      const rxSvc = result.services.find(
+        (s) => s.uuid.toLowerCase() === NORDIC_UART_UUIDS.SERVICE,
+      );
+      const rxChar = rxSvc?.characteristics.find(
+        (c) => c.uuid.toLowerCase() === NORDIC_UART_UUIDS.RX_NOTIFY,
+      );
+      if (
+        rxSvc &&
+        rxChar &&
+        (rxChar.characteristic.properties.notify || rxChar.characteristic.properties.indicate)
+      ) {
+        const key = `${rxSvc.uuid}:${rxChar.uuid}`.toLowerCase();
+        try {
+          const handler = (event: Event) => {
+            const c = event.target as BluetoothRemoteGATTCharacteristic;
+            if (!c.value) return;
+            addLog('NOTIFY', `Notification from ${rxChar.label ?? rxChar.uuid}`, {
+              serviceUuid: rxSvc.uuid,
+              characteristicUuid: rxChar.uuid,
+              data: c.value,
+            });
+          };
+          rxChar.characteristic.addEventListener('characteristicvaluechanged', handler);
+          await setCharacteristicNotifications(rxChar.characteristic, true);
+          notifyListenersRef.current.set(key, { char: rxChar.characteristic, handler });
+          setActiveNotifyUuids((prev) => ({ ...prev, [key]: true }));
+          addLog('INFO', 'Auto-started notifications on Nordic UART RX (6e400003).', {
+            serviceUuid: rxSvc.uuid,
+            characteristicUuid: rxChar.uuid,
+          });
+        } catch (notifyErr) {
+          addLog(
+            'ERROR',
+            `Auto-notify on 6e400003 failed: ${formatBleError(notifyErr)}`,
+            { serviceUuid: rxSvc.uuid, characteristicUuid: rxChar.uuid },
+          );
+        }
+      }
 
       await readStandardServices(result.services);
     } catch (err) {
@@ -347,6 +355,12 @@ export function useWatch() {
       }
       try {
         const dv = await readCharacteristic(target.characteristic);
+        const formatted = formatBytes(dv);
+        const key = `${serviceUuid}:${characteristicUuid}`.toLowerCase();
+        setReadValues((prev) => ({
+          ...prev,
+          [key]: { hex: formatted.hex, ascii: formatted.ascii, decimal: formatted.decimal },
+        }));
         addLog('READ', `Read ${target.label ?? target.uuid}`, {
           serviceUuid,
           characteristicUuid,
@@ -506,8 +520,10 @@ export function useWatch() {
   );
 
   const exportProtocolMap = useCallback(() => {
-    saveProtocolMap(protocolMap);
-    const json = JSON.stringify(protocolMap, null, 2);
+    const normalized = normalizeProtocolMap(protocolMap);
+    setProtocolMap(normalized);
+    saveProtocolMap(normalized);
+    const json = JSON.stringify(normalized, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -544,7 +560,10 @@ export function useWatch() {
   // Phase 2: Sync Time (Nordic UART LY736D, standard 0x2A2B, or custom mapped)
   const syncTime = useCallback(async () => {
     const mapped = protocolMap.commands.timeSync;
-    if (mapped?.characteristicUuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE) {
+    if (
+      mapped?.encoder === 'encodeLy736dTime' ||
+      mapped?.characteristicUuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE
+    ) {
       const payload = encodeLy736dTime(new Date());
       await writeHex(
         mapped.serviceUuid,
@@ -608,6 +627,19 @@ export function useWatch() {
       );
     },
     [addLog, protocolMap.commands, writeHex],
+  );
+
+  const testSyncTimeFormat = useCallback(
+    async (mode: '12h' | '24h') => {
+      const mapped = protocolMap.commands.timeSync;
+      const serviceUuid = mapped?.serviceUuid || NORDIC_UART_UUIDS.SERVICE;
+      const charUuid = mapped?.characteristicUuid || NORDIC_UART_UUIDS.TX_WRITE;
+      const payload = encodeLy736dTime(new Date(), mode === '12h');
+      const hex = bytesToHex(payload);
+      addLog('INFO', `Test Sync ${mode} -> ${hex}`);
+      await writeHex(serviceUuid, charUuid, hex, mapped?.writeWithoutResponse);
+    },
+    [addLog, protocolMap.commands.timeSync, writeHex],
   );
 
   // Phase 3: Watch Controls (strictly using discovered/mapped commands)
@@ -745,6 +777,7 @@ export function useWatch() {
     logs,
     clearLogs,
     activeNotifyUuids,
+    readValues,
     standardData,
     protocolMap,
     uploadProgress,
@@ -759,6 +792,7 @@ export function useWatch() {
     importProtocolMap,
     syncTime,
     setTimeFormat,
+    testSyncTimeFormat,
     runMappedCommand,
     sendPairHandshake,
     sendBindHandshake,

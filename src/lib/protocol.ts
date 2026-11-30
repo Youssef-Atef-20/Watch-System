@@ -28,6 +28,7 @@ export const NORDIC_UART_UUIDS = {
   SERVICE: '6e400001-b5a3-f393-e0a9-e50e24dcca9d',
   TX_WRITE: '6e400002-b5a3-f393-e0a9-e50e24dcca9d',
   RX_NOTIFY: '6e400003-b5a3-f393-e0a9-e50e24dcca9d',
+  EXTRA_6E400004: '6e400004-b5a3-f393-e0a9-e50e24dcca9d',
 } as const;
 
 const KNOWN_SIG_LABELS: Record<string, string> = {
@@ -50,6 +51,7 @@ const KNOWN_SIG_LABELS: Record<string, string> = {
   [NORDIC_UART_UUIDS.SERVICE]: 'Nordic UART',
   [NORDIC_UART_UUIDS.TX_WRITE]: 'Nordic UART TX (Write)',
   [NORDIC_UART_UUIDS.RX_NOTIFY]: 'Nordic UART RX (Notify)',
+  [NORDIC_UART_UUIDS.EXTRA_6E400004]: 'Nordic UART Char (6e400004)',
 };
 
 export function getUuidLabel(uuid: string): string | null {
@@ -179,12 +181,13 @@ export function encodeLy736dBind(): Uint8Array {
   return new Uint8Array([0xcd, 0x00, 0x02, 0x13, 0x01]);
 }
 
-export function encodeLy736dTime(date: Date = new Date()): Uint8Array {
+export function encodeLy736dTime(date: Date = new Date(), use12Hour = false): Uint8Array {
   const second = date.getSeconds();
   const year = date.getFullYear();
   const month = date.getMonth() + 1;
   const day = date.getDate();
-  const hour = date.getHours();
+  const rawHour = date.getHours();
+  const hour = use12Hour ? rawHour % 12 || 12 : rawHour;
   const minute = date.getMinutes();
   const value =
     (second |
@@ -259,6 +262,7 @@ export interface MappedCommand {
   serviceUuid: string;
   characteristicUuid: string;
   commandHex: string;
+  encoder?: 'encodeLy736dTime';
   writeWithoutResponse?: boolean;
   notes?: string;
 }
@@ -295,18 +299,63 @@ export function createEmptyProtocolMap(): ProtocolMap {
   };
 }
 
+export function normalizeProtocolMap(map: ProtocolMap): ProtocolMap {
+  const hasNordicTx = map.services.some(
+    (s) =>
+      s.uuid.toLowerCase() === NORDIC_UART_UUIDS.SERVICE &&
+      s.characteristics.some((c) => c.uuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE),
+  );
+
+  const commands = { ...map.commands };
+
+  if (hasNordicTx || commands.timeSync?.characteristicUuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE) {
+    commands.timeSync = {
+      serviceUuid: commands.timeSync?.serviceUuid || NORDIC_UART_UUIDS.SERVICE,
+      characteristicUuid: commands.timeSync?.characteristicUuid || NORDIC_UART_UUIDS.TX_WRITE,
+      commandHex: '',
+      encoder: 'encodeLy736dTime',
+      writeWithoutResponse: commands.timeSync?.writeWithoutResponse ?? true,
+      notes: 'LY736D Protocol.kt setTime (rebuilt from current time)',
+    };
+  }
+
+  if (hasNordicTx || commands.findWatch?.characteristicUuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE) {
+    const existingHex = commands.findWatch?.commandHex?.trim();
+    commands.findWatch = {
+      serviceUuid: commands.findWatch?.serviceUuid || NORDIC_UART_UUIDS.SERVICE,
+      characteristicUuid: commands.findWatch?.characteristicUuid || NORDIC_UART_UUIDS.TX_WRITE,
+      commandHex: existingHex || 'CD 00 06 12 01 0B 00 01 01',
+      writeWithoutResponse: true,
+      notes: 'LY736D Protocol.kt findWatch',
+    };
+  }
+
+  if (hasNordicTx || commands.notification?.characteristicUuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE) {
+    const existingHex = commands.notification?.commandHex?.trim();
+    commands.notification = {
+      serviceUuid: commands.notification?.serviceUuid || NORDIC_UART_UUIDS.SERVICE,
+      characteristicUuid: commands.notification?.characteristicUuid || NORDIC_UART_UUIDS.TX_WRITE,
+      commandHex: existingHex || bytesToHex(encodeLy736dNotification('Test', 1)),
+      writeWithoutResponse: commands.notification?.writeWithoutResponse ?? true,
+      notes: 'LY736D Protocol.kt pushNotification',
+    };
+  }
+
+  return { ...map, commands };
+}
+
 export function loadProtocolMap(): ProtocolMap {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createEmptyProtocolMap();
     const parsed = JSON.parse(raw) as Partial<ProtocolMap>;
-    return {
+    return normalizeProtocolMap({
       deviceName: parsed.deviceName ?? '',
       deviceId: parsed.deviceId ?? '',
       updatedAt: parsed.updatedAt ?? new Date().toISOString(),
       services: Array.isArray(parsed.services) ? parsed.services : [],
       commands: parsed.commands && typeof parsed.commands === 'object' ? parsed.commands : {},
-    };
+    });
   } catch {
     return createEmptyProtocolMap();
   }
@@ -315,7 +364,7 @@ export function loadProtocolMap(): ProtocolMap {
 export function saveProtocolMap(map: ProtocolMap): void {
   localStorage.setItem(
     STORAGE_KEY,
-    JSON.stringify({ ...map, updatedAt: new Date().toISOString() }, null, 2),
+    JSON.stringify({ ...normalizeProtocolMap(map), updatedAt: new Date().toISOString() }, null, 2),
   );
 }
 
@@ -324,11 +373,11 @@ export function parseProtocolMapJson(jsonText: string): ProtocolMap {
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.services)) {
     throw new Error('Invalid protocol map JSON: missing "services" array.');
   }
-  return {
+  return normalizeProtocolMap({
     deviceName: String(parsed.deviceName ?? ''),
     deviceId: String(parsed.deviceId ?? ''),
     updatedAt: String(parsed.updatedAt ?? new Date().toISOString()),
     services: parsed.services,
     commands: parsed.commands && typeof parsed.commands === 'object' ? parsed.commands : {},
-  };
+  });
 }

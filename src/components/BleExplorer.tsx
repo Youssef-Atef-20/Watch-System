@@ -7,6 +7,7 @@ export interface BleExplorerProps {
   status: ConnectionStatus;
   services: DiscoveredService[];
   activeNotifyUuids: Record<string, boolean>;
+  readValues: Record<string, { hex: string; ascii: string; decimal: string }>;
   onConnect: () => void;
   onReadChar: (serviceUuid: string, charUuid: string) => void;
   onToggleNotify: (serviceUuid: string, charUuid: string) => void;
@@ -17,6 +18,7 @@ export function BleExplorer({
   status,
   services,
   activeNotifyUuids,
+  readValues,
   onConnect,
   onReadChar,
   onToggleNotify,
@@ -70,6 +72,7 @@ export function BleExplorer({
                 {svc.characteristics.map((char) => {
                   const notifyKey = `${svc.uuid}:${char.uuid}`.toLowerCase();
                   const isNotifying = Boolean(activeNotifyUuids[notifyKey]);
+                  const lastRead = readValues[notifyKey];
                   const canRead = char.properties.includes('read');
                   const canNotify =
                     char.properties.includes('notify') ||
@@ -89,6 +92,12 @@ export function BleExplorer({
                             </span>
                           ))}
                         </div>
+                        {lastRead && (
+                          <div className="log-bytes" style={{ marginTop: 4 }}>
+                            <div>HEX: {lastRead.hex || '(empty)'}</div>
+                            <div>ASCII: {lastRead.ascii || '(empty)'}</div>
+                          </div>
+                        )}
                       </div>
 
                       <div className="char-actions">
