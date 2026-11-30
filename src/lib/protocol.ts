@@ -23,6 +23,13 @@ export const SIG_UUIDS = {
   HEART_RATE_MEASUREMENT: '00002a37-0000-1000-8000-00805f9b34fb',
 } as const;
 
+// Nordic UART Service (NUS) used by LY736D / LJ736 / HiWatch Plus watches
+export const NORDIC_UART_UUIDS = {
+  SERVICE: '6e400001-b5a3-f393-e0a9-e50e24dcca9d',
+  TX_WRITE: '6e400002-b5a3-f393-e0a9-e50e24dcca9d',
+  RX_NOTIFY: '6e400003-b5a3-f393-e0a9-e50e24dcca9d',
+} as const;
+
 const KNOWN_SIG_LABELS: Record<string, string> = {
   [SIG_UUIDS.GENERIC_ACCESS]: 'Generic Access',
   [SIG_UUIDS.GENERIC_ATTRIBUTE]: 'Generic Attribute',
@@ -40,6 +47,9 @@ const KNOWN_SIG_LABELS: Record<string, string> = {
   [SIG_UUIDS.MANUFACTURER_NAME]: 'Manufacturer Name',
   [SIG_UUIDS.CURRENT_TIME_CHAR]: 'Current Time',
   [SIG_UUIDS.HEART_RATE_MEASUREMENT]: 'Heart Rate Measurement',
+  [NORDIC_UART_UUIDS.SERVICE]: 'Nordic UART',
+  [NORDIC_UART_UUIDS.TX_WRITE]: 'Nordic UART TX (Write)',
+  [NORDIC_UART_UUIDS.RX_NOTIFY]: 'Nordic UART RX (Notify)',
 };
 
 export function getUuidLabel(uuid: string): string | null {
@@ -141,6 +151,86 @@ export function encodeCurrentTime(date: Date): Uint8Array {
   dv.setUint8(8, Math.floor((date.getMilliseconds() / 1000) * 256));
   dv.setUint8(9, 0x01); // Manual time update
   return new Uint8Array(buf);
+}
+
+// Confirmed LY736D / LJ736 / HiWatch Plus protocol helpers
+// Source: https://github.com/mehranshahmiri/openwatch-LY736D (Protocol.kt)
+function buildLy736dPacket(cmd: number, key: number, payload: Uint8Array): Uint8Array {
+  const totalLen = 8 + payload.length;
+  const pkt = new Uint8Array(totalLen);
+  const lengthField = totalLen - 3;
+  pkt[0] = 0xcd;
+  pkt[1] = (lengthField >> 8) & 0xff;
+  pkt[2] = lengthField & 0xff;
+  pkt[3] = cmd & 0xff;
+  pkt[4] = 0x01;
+  pkt[5] = key & 0xff;
+  pkt[6] = (payload.length >> 8) & 0xff;
+  pkt[7] = payload.length & 0xff;
+  pkt.set(payload, 8);
+  return pkt;
+}
+
+export function encodeLy736dPair(): Uint8Array {
+  return new Uint8Array([0xcd, 0x00, 0x06, 0x12, 0x01, 0x0a, 0x00, 0x01, 0x02]);
+}
+
+export function encodeLy736dBind(): Uint8Array {
+  return new Uint8Array([0xcd, 0x00, 0x02, 0x13, 0x01]);
+}
+
+export function encodeLy736dTime(date: Date = new Date()): Uint8Array {
+  const second = date.getSeconds();
+  const year = date.getFullYear();
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  const hour = date.getHours();
+  const minute = date.getMinutes();
+  const value =
+    (second |
+      ((year - 2000) << 26) |
+      (month << 22) |
+      (day << 17) |
+      (hour << 12) |
+      (minute << 6)) >>>
+    0;
+  const payload = new Uint8Array([
+    (value >>> 24) & 0xff,
+    (value >>> 16) & 0xff,
+    (value >>> 8) & 0xff,
+    value & 0xff,
+  ]);
+  return buildLy736dPacket(0x12, 0x01, payload);
+}
+
+export function encodeLy736dNotification(text: string, iconCode = 1): Uint8Array {
+  const body = new TextEncoder().encode(text);
+  const payload = new Uint8Array(3 + body.length);
+  payload[0] = iconCode & 0xff;
+  payload[1] = 0x00;
+  payload[2] = 0x00;
+  payload.set(body, 3);
+  return buildLy736dPacket(0x12, 0x12, payload);
+}
+
+export function encodeLy736dFindWatch(enable = true): Uint8Array {
+  return new Uint8Array([
+    0xcd,
+    0x00,
+    0x06,
+    0x12,
+    0x01,
+    0x0b,
+    0x00,
+    0x01,
+    enable ? 0x01 : 0x00,
+  ]);
+}
+
+export function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join(' ');
 }
 
 // Protocol Map persistence (discovered services + user-mapped commands)

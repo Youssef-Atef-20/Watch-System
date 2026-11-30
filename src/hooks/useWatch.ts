@@ -11,12 +11,19 @@ import {
   type DiscoveredService,
 } from '../lib/bluetooth';
 import {
+  bytesToHex,
   decodeBatteryLevel,
   decodeHeartRate,
   decodeUtf8,
   encodeCurrentTime,
+  encodeLy736dBind,
+  encodeLy736dFindWatch,
+  encodeLy736dNotification,
+  encodeLy736dPair,
+  encodeLy736dTime,
   formatBytes,
   loadProtocolMap,
+  NORDIC_UART_UUIDS,
   parseHexInput,
   parseProtocolMapJson,
   saveProtocolMap,
@@ -148,9 +155,11 @@ export function useWatch() {
   const handleDisconnectEvent = useCallback(() => {
     cleanupListeners();
     setStatus('disconnected');
+    setDeviceInfo(null);
     setServices([]);
     setStandardData(INITIAL_STANDARD_DATA);
     setUploadProgress(null);
+    console.log('[BLE] Watch disconnected');
     addLog(
       'INFO',
       'Watch disconnected. If unexpected, check battery/range and make sure Hiwatch Plus is not reconnecting in the background.',
@@ -221,12 +230,26 @@ export function useWatch() {
   );
 
   const connect = useCallback(async () => {
+    console.log('[BLE] Connect clicked');
+    addLog('INFO', 'Connect clicked');
+
+    if (!isWebBluetoothSupported()) {
+      const msg =
+        'Web Bluetooth not supported in this browser. Use Chrome / Edge on localhost or HTTPS.';
+      console.error('[BLE]', msg);
+      setError(msg);
+      addLog('ERROR', msg);
+      return;
+    }
+
     setError(null);
     setStatus('connecting');
-    addLog('INFO', 'Opening Web Bluetooth device picker...');
 
     try {
-      const result = await connectAndDiscover();
+      const result = await connectAndDiscover((step) => {
+        console.log(`[BLE] ${step}`);
+        addLog('INFO', step);
+      });
 
       if (deviceRef.current && deviceRef.current !== result.device) {
         deviceRef.current.removeEventListener('gattserverdisconnected', handleDisconnectEvent);
@@ -245,16 +268,52 @@ export function useWatch() {
       const totalChars = result.services.reduce((sum, s) => sum + s.characteristics.length, 0);
       addLog(
         'INFO',
-        `Connected to "${name}" (${id}). Discovered ${result.services.length} services and ${totalChars} characteristics.`,
+        `Discovered ${result.services.length} services and ${totalChars} characteristics on "${name}".`,
       );
 
       setProtocolMap((prev) => {
+        const hasNordicTx = result.services.some(
+          (s) =>
+            s.uuid.toLowerCase() === NORDIC_UART_UUIDS.SERVICE &&
+            s.characteristics.some(
+              (c) => c.uuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE,
+            ),
+        );
+        const nextCommands = { ...prev.commands };
+        if (hasNordicTx) {
+          if (!nextCommands.timeSync) {
+            nextCommands.timeSync = {
+              serviceUuid: NORDIC_UART_UUIDS.SERVICE,
+              characteristicUuid: NORDIC_UART_UUIDS.TX_WRITE,
+              commandHex: bytesToHex(encodeLy736dTime(new Date())),
+              notes: 'LY736D Protocol.kt setTime (cmd=0x12, key=0x01)',
+            };
+          }
+          if (!nextCommands.notification) {
+            nextCommands.notification = {
+              serviceUuid: NORDIC_UART_UUIDS.SERVICE,
+              characteristicUuid: NORDIC_UART_UUIDS.TX_WRITE,
+              commandHex: bytesToHex(encodeLy736dNotification('Test', 1)),
+              notes: 'LY736D Protocol.kt pushNotification (cmd=0x12, key=0x12)',
+            };
+          }
+          if (!nextCommands.findWatch) {
+            nextCommands.findWatch = {
+              serviceUuid: NORDIC_UART_UUIDS.SERVICE,
+              characteristicUuid: NORDIC_UART_UUIDS.TX_WRITE,
+              commandHex: bytesToHex(encodeLy736dFindWatch(true)),
+              notes: 'LY736D Protocol.kt findWatch(true)',
+            };
+          }
+        }
+
         const updated: ProtocolMap = {
           ...prev,
           deviceName: name,
           deviceId: id,
           updatedAt: new Date().toISOString(),
           services: snapshotServices(result.services),
+          commands: nextCommands,
         };
         saveProtocolMap(updated);
         return updated;
@@ -263,9 +322,10 @@ export function useWatch() {
       await readStandardServices(result.services);
     } catch (err) {
       const msg = formatBleError(err);
+      console.error('[BLE]', msg, err);
       setError(msg);
       setStatus('disconnected');
-      addLog('ERROR', msg);
+      addLog(msg === 'Connection cancelled' ? 'INFO' : 'ERROR', msg);
     }
   }, [addLog, handleDisconnectEvent, readStandardServices]);
 
@@ -481,8 +541,20 @@ export function useWatch() {
     [addLog],
   );
 
-  // Phase 2: Sync Time (standard 0x2A2B or user-mapped timeSync)
+  // Phase 2: Sync Time (Nordic UART LY736D, standard 0x2A2B, or custom mapped)
   const syncTime = useCallback(async () => {
+    const mapped = protocolMap.commands.timeSync;
+    if (mapped?.characteristicUuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE) {
+      const payload = encodeLy736dTime(new Date());
+      await writeHex(
+        mapped.serviceUuid,
+        mapped.characteristicUuid,
+        bytesToHex(payload),
+        mapped.writeWithoutResponse,
+      );
+      return;
+    }
+
     const stdChar = findCharacteristic(SIG_UUIDS.CURRENT_TIME, SIG_UUIDS.CURRENT_TIME_CHAR);
     if (stdChar && (stdChar.characteristic.properties.write || stdChar.characteristic.properties.writeWithoutResponse)) {
       const payload = encodeCurrentTime(new Date());
@@ -501,7 +573,6 @@ export function useWatch() {
       }
     }
 
-    const mapped = protocolMap.commands.timeSync;
     if (!mapped) {
       addLog(
         'ERROR',
@@ -557,6 +628,22 @@ export function useWatch() {
     [addLog, protocolMap.commands, writeHex],
   );
 
+  const sendPairHandshake = useCallback(async () => {
+    return writeHex(
+      NORDIC_UART_UUIDS.SERVICE,
+      NORDIC_UART_UUIDS.TX_WRITE,
+      bytesToHex(encodeLy736dPair()),
+    );
+  }, [writeHex]);
+
+  const sendBindHandshake = useCallback(async () => {
+    return writeHex(
+      NORDIC_UART_UUIDS.SERVICE,
+      NORDIC_UART_UUIDS.TX_WRITE,
+      bytesToHex(encodeLy736dBind()),
+    );
+  }, [writeHex]);
+
   const sendTestNotification = useCallback(
     async (text: string) => {
       const mapped = protocolMap.commands.notification;
@@ -573,13 +660,18 @@ export function useWatch() {
         return false;
       }
 
-      const prefix = mapped.commandHex.trim()
-        ? parseHexInput(mapped.commandHex).bytes ?? new Uint8Array(0)
-        : new Uint8Array(0);
-      const textBytes = new TextEncoder().encode(text);
-      const payload = new Uint8Array(prefix.length + textBytes.length);
-      payload.set(prefix, 0);
-      payload.set(textBytes, prefix.length);
+      let payload: Uint8Array;
+      if (mapped.characteristicUuid.toLowerCase() === NORDIC_UART_UUIDS.TX_WRITE) {
+        payload = encodeLy736dNotification(text, 1);
+      } else {
+        const prefix = mapped.commandHex.trim()
+          ? parseHexInput(mapped.commandHex).bytes ?? new Uint8Array(0)
+          : new Uint8Array(0);
+        const textBytes = new TextEncoder().encode(text);
+        payload = new Uint8Array(prefix.length + textBytes.length);
+        payload.set(prefix, 0);
+        payload.set(textBytes, prefix.length);
+      }
 
       try {
         await writeCharacteristic(target.characteristic, payload, mapped.writeWithoutResponse);
@@ -638,6 +730,10 @@ export function useWatch() {
     [addLog, findCharacteristic, protocolMap.commands.watchFace],
   );
 
+  const hasNordicUart = Boolean(
+    findCharacteristic(NORDIC_UART_UUIDS.SERVICE, NORDIC_UART_UUIDS.TX_WRITE),
+  );
+
   return {
     supported,
     status,
@@ -645,6 +741,7 @@ export function useWatch() {
     setError,
     deviceInfo,
     services,
+    hasNordicUart,
     logs,
     clearLogs,
     activeNotifyUuids,
@@ -663,6 +760,8 @@ export function useWatch() {
     syncTime,
     setTimeFormat,
     runMappedCommand,
+    sendPairHandshake,
+    sendBindHandshake,
     sendTestNotification,
     uploadWatchFace,
   };

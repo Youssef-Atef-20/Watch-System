@@ -38,13 +38,16 @@ export function getCharacteristicPropertyNames(
   return list;
 }
 
-export async function connectAndDiscover(): Promise<BleConnectionResult> {
+export async function connectAndDiscover(
+  onStep?: (step: string) => void,
+): Promise<BleConnectionResult> {
   if (!isWebBluetoothSupported()) {
     throw new Error(
-      'Web Bluetooth is not supported in this browser. Open this page in Chrome or Edge on desktop or Android (on localhost or HTTPS).',
+      'Web Bluetooth not supported in this browser. Use Chrome / Edge on localhost or HTTPS.',
     );
   }
 
+  onStep?.('requestDevice called');
   const device = await navigator.bluetooth.requestDevice({
     acceptAllDevices: true,
     optionalServices: [
@@ -53,14 +56,19 @@ export async function connectAndDiscover(): Promise<BleConnectionResult> {
       'heart_rate',
       'generic_access',
       'current_time',
+      '6e400001-b5a3-f393-e0a9-e50e24dcca9d',
     ],
   });
+
+  const selectedName = device.name || 'Unnamed BLE Device';
+  onStep?.(`device selected: ${selectedName}`);
 
   if (!device.gatt) {
     throw new Error('This Bluetooth device does not support GATT.');
   }
 
   const server = await device.gatt.connect();
+  onStep?.('GATT connected');
   const primaryServices = await server.getPrimaryServices();
 
   const services: DiscoveredService[] = [];
@@ -148,7 +156,7 @@ export function formatBleError(err: unknown): string {
   if (err instanceof DOMException) {
     switch (err.name) {
       case 'NotFoundError':
-        return 'No watch selected. You closed the Bluetooth picker or no device was chosen.';
+        return 'Connection cancelled';
       case 'NotAllowedError':
         return 'Bluetooth permission was denied. Please allow Bluetooth access in your browser and try again.';
       case 'NetworkError':
